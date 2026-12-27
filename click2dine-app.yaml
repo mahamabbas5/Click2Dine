@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: click2dine-app
+  namespace: click2dine
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: click2dine-app
+  template:
+    metadata:
+      labels:
+        app: click2dine-app
+    spec:
+      containers:
+        - name: click2dine
+          image: syedamahamzaidi/click2dine:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+          env:
+            - name: DB_HOST
+              value: click2dine-mysql
+            - name: DB_PORT
+              value: "3306"
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: click2dine-db-secret
+                  key: MYSQL_DATABASE
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: click2dine-db-secret
+                  key: MYSQL_USER
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: click2dine-db-secret
+                  key: MYSQL_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: click2dine-service
+  namespace: click2dine
+spec:
+  type: NodePort
+  selector:
+    app: click2dine-app
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30080

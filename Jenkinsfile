@@ -1,49 +1,90 @@
 pipeline {
     agent any
 
-    triggers { githubPush() }
+    triggers {
+        githubPush()
+    }
+
+    environment {
+        IMAGE = 'syedamahamzaidi/click2dine'
+        KUBECONFIG = '/var/lib/jenkins/.kube/config'
+    }
 
     stages {
         stage('Checkout') {
             steps {
-                git branch: 'main', url: 'https://github.com/mahamabbas5/Click2Dine.git'
+                checkout scm
             }
         }
 
-        stage('Lint PHP (Docker Pipeline)') {
+        stage('PHP Syntax Check') {
             steps {
-                script {
-                    docker.image('php:8.2-cli').inside {
-                        sh 'find api -name "*.php" -print0 | xargs -0 -n1 php -l'
-                    }
+                sh '''
+                    docker run --rm \
+                      -v "$WORKSPACE:/workspace" \
+                      -w /workspace \
+                      php:8.2-cli \
+                      sh -c 'find api -name "*.php" -print0 | xargs -0 -r -n1 php -l'
+                '''
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh '''
+                    docker build \
+                      -t $IMAGE:$BUILD_NUMBER \
+                      -t $IMAGE:latest .
+                '''
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-creds',
+                    usernameVariable: 'DOCKERHUB_USER',
+                    passwordVariable: 'DOCKERHUB_TOKEN'
+                )]) {
+                    sh '''
+                        set +x
+                        echo "$DOCKERHUB_TOKEN" | docker login \
+                          -u "$DOCKERHUB_USER" --password-stdin
+
+                        docker push $IMAGE:$BUILD_NUMBER
+                        docker push $IMAGE:latest
+
+                        docker logout
+                    '''
                 }
             }
         }
 
-        stage('Build & Deploy containers') {
+        stage('Deploy to Kubernetes') {
             steps {
-                sh 'docker compose -f docker-compose.jenkins.yml down || true'
-                sh 'docker compose -f docker-compose.jenkins.yml up -d --force-recreate'
+                sh '''
+                    kubectl -n click2dine set image \
+                      deployment/click2dine-app \
+                      click2dine=$IMAGE:$BUILD_NUMBER
+
+                    kubectl -n click2dine rollout status \
+                      deployment/click2dine-app --timeout=180s
+                '''
             }
         }
 
-        stage('Verify') {
+        stage('Verify Application') {
             steps {
-                sh 'for i in $(seq 1 30); do curl -sf http://localhost:8082/api/health_db.php && exit 0; sleep 5; done; exit 1'
+                sh '''
+                    for i in $(seq 1 30); do
+                        if curl -fsS http://localhost:30080/api/health_db.php; then
+                            exit 0
+                        fi
+                        sleep 5
+                    done
+                    exit 1
+                '''
             }
-        }
-    }
-
-    post {
-        always {
-            emailext(
-                subject: "Click2Dine build #${env.BUILD_NUMBER}: ${currentBuild.currentResult}",
-                body: """Job: ${env.JOB_NAME}
-Build: #${env.BUILD_NUMBER}
-Result: ${currentBuild.currentResult}
-Details: ${env.BUILD_URL}""",
-                recipientProviders: [developers(), requestor()]
-            )
         }
     }
 }
